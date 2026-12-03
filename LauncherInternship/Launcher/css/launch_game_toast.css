@@ -20,7 +20,7 @@
 
   padding: 18px 24px;
 
-  font-size: 18px;
+  font-size: calc(18px * var(--text-size-scale));
 
   min-width: 320px;
 

@@ -83,7 +83,7 @@ LOGO
 
   border-radius: 4px 0 0 4px;
 
-  font-size: 20px;
+  font-size: calc(20px * var(--text-size-scale));
 
   letter-spacing: 1px;
 }
@@ -97,7 +97,7 @@ LOGO
 
   border-radius: 0 4px 4px 0;
 
-  font-size: 16px;
+  font-size: calc(16px * var(--text-size-scale));
 
   letter-spacing: 1px;
 }
@@ -115,7 +115,7 @@ HEADER TITLE
 
   font-family: var(--font), sans-serif;
 
-  font-size: 50px;
+  font-size: calc(50px * var(--text-size-scale));
 
   letter-spacing: 1px;
 

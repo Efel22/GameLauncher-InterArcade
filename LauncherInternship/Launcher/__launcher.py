@@ -33,6 +33,7 @@ USAGE
 
 
 import json
+import html
 import os
 import re
 import shutil
@@ -47,7 +48,7 @@ import validators
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 
 # ============================================================
@@ -57,6 +58,8 @@ from urllib.parse import parse_qs, urlparse
 BASE_DIR = Path(__file__).resolve().parent
 
 HTML_FILE = BASE_DIR / "launcher.html"
+
+WEBGL_WRAPPER_FILE = BASE_DIR / "webgl_wrapper.html"
 
 PORT = 8765
 
@@ -85,6 +88,11 @@ POSTERS_DIR = WEB_ROOT / "assets" / "images" / "posters"
 UPLOADS_DIR = ARCADE_GAMES_DIR / ".uploads"
 
 ACTIVE_UPLOADS = {}
+
+_WEBGL_BROWSER_PROCESS = None
+_WEBGL_LAUNCHER_WINDOW = None
+_WEBGL_BROWSER_WINDOW_TITLE = None
+_WEBGL_BROWSER_LOCK = threading.Lock()
 
 SUPPORTED_POSTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
@@ -210,6 +218,11 @@ def _read_game_manifest(manifest_path, manifest_root, game_kind):
 
         poster_path = poster.relative_to(WEB_ROOT).as_posix()
         return {
+            "id": (
+                f"{game_kind}:"
+                f"{manifest_path.parent.relative_to(manifest_root).as_posix()}"
+            ),
+            "kind": game_kind,
             "name": name.strip(),
             "type": manifest.get("type", "Game"),
             "poster": f"/{poster_path}",
@@ -225,19 +238,45 @@ def discover_games():
 
     for root, game_kind in (
         (ARCADE_GAMES_DIR, "desktop"),
-        (WEBGL_GAMES_DIR, "web"),
+        (WEBGL_GAMES_DIR, "webgl"),
     ):
         if not root.is_dir():
             continue
 
         for manifest_path in sorted(root.rglob("game.json")):
-            if UPLOADS_DIR in manifest_path.parents:
+            if (
+                UPLOADS_DIR in manifest_path.parents
+                or any(parent.name.startswith(".launcher-edit-") for parent in manifest_path.parents)
+            ):
                 continue
             game = _read_game_manifest(manifest_path, root, game_kind)
             if game is not None:
                 games.append(game)
 
     return games
+
+
+def _poster_is_referenced(poster_path):
+    for root in (ARCADE_GAMES_DIR, WEBGL_GAMES_DIR):
+        if not root.is_dir():
+            continue
+
+        for manifest_path in root.rglob("game.json"):
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                referenced_poster = _resolve_manifest_path(
+                    manifest.get("poster") if isinstance(manifest, dict) else None,
+                    POSTERS_DIR,
+                    POSTERS_DIR,
+                    "poster",
+                )
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                continue
+
+            if referenced_poster == poster_path:
+                return True
+
+    return False
 
 
 def _safe_upload_relative_path(value):
@@ -529,6 +568,38 @@ def find_windows_for_pids(pids):
     return windows
 
 
+def get_window_title(hwnd):
+    user32 = ctypes.windll.user32
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [
+        wintypes.HWND,
+        wintypes.LPWSTR,
+        ctypes.c_int,
+    ]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+
+    title = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, title, len(title))
+    return title.value
+
+
+def _filter_windows_by_title(windows, expected_title):
+    if not expected_title:
+        return windows
+
+    expected_title = expected_title.casefold()
+    return [
+        hwnd
+        for hwnd in windows
+        if expected_title in get_window_title(hwnd).casefold()
+    ]
+
+
 def find_game_windows(exe_path):
     """
     Finds visible top-level windows belonging to exe_path.
@@ -672,7 +743,40 @@ def find_game_windows(exe_path):
 # FORCE WINDOW TO FOREGROUND
 # ============================================================
 
-def force_window_to_front(hwnd):
+def _configure_window_api(user32):
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.AttachThreadInput.argtypes = [
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.BOOL,
+    ]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.SetActiveWindow.argtypes = [wintypes.HWND]
+    user32.SetActiveWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+
+def force_window_to_front(hwnd, keep_topmost=False):
     """
     Attempts to force a Windows window to the foreground.
 
@@ -684,6 +788,8 @@ def force_window_to_front(hwnd):
 
     kernel32 = ctypes.windll.kernel32
 
+    _configure_window_api(user32)
+
 
     # --------------------------------------------------------
     # Window constants
@@ -691,9 +797,9 @@ def force_window_to_front(hwnd):
 
     SW_RESTORE = 9
 
-    HWND_TOPMOST = -1
+    HWND_TOPMOST = wintypes.HWND(-1)
 
-    HWND_NOTOPMOST = -2
+    HWND_NOTOPMOST = wintypes.HWND(-2)
 
     SWP_NOSIZE = 0x0001
 
@@ -830,26 +936,22 @@ def force_window_to_front(hwnd):
 
 
         # ----------------------------------------------------
-        # Remove TOPMOST again.
-        #
-        # The game should remain in front but won't stay
-        # permanently "always on top".
+        # Remove TOPMOST again for desktop games. A WebGL kiosk
+        # window remains topmost so it cannot fall behind the launcher.
         # ----------------------------------------------------
 
-        user32.SetWindowPos(
-            hwnd,
-
-            HWND_NOTOPMOST,
-
-            0,
-            0,
-            0,
-            0,
-
-            SWP_NOMOVE
-            | SWP_NOSIZE
-            | SWP_SHOWWINDOW
-        )
+        if not keep_topmost:
+            user32.SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_SHOWWINDOW
+            )
 
 
         # ----------------------------------------------------
@@ -895,8 +997,7 @@ def force_window_to_front(hwnd):
             hwnd
         )
 
-
-        return True
+        return user32.GetForegroundWindow() == hwnd
 
 
     finally:
@@ -931,7 +1032,13 @@ def force_window_to_front(hwnd):
 # BRING GAME PROCESS TO FRONT
 # ============================================================
 
-def bring_process_to_front(root_pid, exe_path):
+def bring_process_to_front(
+    root_pid,
+    exe_path,
+    window_label="Game",
+    keep_topmost=False,
+    expected_title=None,
+):
     """
     Finds the actual game window and brings it to the front.
 
@@ -971,6 +1078,7 @@ def bring_process_to_front(root_pid, exe_path):
         windows = find_windows_for_pids(
             tree_pids
         )
+        windows = _filter_windows_by_title(windows, expected_title)
 
 
     except Exception as e:
@@ -992,6 +1100,7 @@ def bring_process_to_front(root_pid, exe_path):
             windows = find_game_windows(
                 exe_path
             )
+            windows = _filter_windows_by_title(windows, expected_title)
 
         except Exception as e:
 
@@ -1010,6 +1119,7 @@ def bring_process_to_front(root_pid, exe_path):
         windows = find_windows_for_pids(
             {root_pid}
         )
+        windows = _filter_windows_by_title(windows, expected_title)
 
 
     # --------------------------------------------------------
@@ -1031,17 +1141,18 @@ def bring_process_to_front(root_pid, exe_path):
 
             print(
                 "[launcher_server] "
-                f"Found game window: {hwnd}"
+                f"Found {window_label} window: {hwnd}"
             )
 
 
             if force_window_to_front(
-                hwnd
+                hwnd,
+                keep_topmost,
             ):
 
                 print(
                     "[launcher_server] "
-                    "Game window brought to foreground."
+                    f"{window_label} window brought to foreground."
                 )
 
 
@@ -1064,7 +1175,14 @@ def bring_process_to_front(root_pid, exe_path):
 # WAIT FOR GAME WINDOW
 # ============================================================
 
-def wait_for_game_window(process, exe_path):
+def wait_for_game_window(
+    process,
+    exe_path,
+    window_label="Game",
+    keep_topmost=False,
+    expected_title=None,
+    minimize_window_handle=None,
+):
     """
     Waits for the game window to appear.
 
@@ -1096,13 +1214,19 @@ def wait_for_game_window(process, exe_path):
 
         if bring_process_to_front(
             process.pid,
-            exe_path
+            exe_path,
+            window_label,
+            keep_topmost,
+            expected_title,
         ):
 
             print(
                 "[launcher_server] "
-                "Game successfully activated."
+                f"{window_label} successfully activated."
             )
+
+            if minimize_window_handle:
+                minimize_launcher_window(minimize_window_handle)
 
             return
 
@@ -1124,8 +1248,8 @@ def wait_for_game_window(process, exe_path):
 
             print(
                 "[launcher_server] "
-                "Game process tree exited before its window "
-                "appeared."
+                f"{window_label} process tree exited before its "
+                "window appeared."
             )
 
             return
@@ -1140,13 +1264,140 @@ def wait_for_game_window(process, exe_path):
 
     print(
         "[launcher_server] "
-        "Could not find the game window after "
+        f"Could not find the {window_label.lower()} window after "
         "15 seconds:"
     )
 
     print(
         f"    {exe_path}"
     )
+
+
+def schedule_window_activation(
+    process,
+    exe_path,
+    window_label="Game",
+    keep_topmost=False,
+    expected_title=None,
+    minimize_window_handle=None,
+):
+    threading.Thread(
+        target=wait_for_game_window,
+        args=(
+            process,
+            exe_path,
+            window_label,
+            keep_topmost,
+            expected_title,
+            minimize_window_handle,
+        ),
+        daemon=True,
+    ).start()
+
+
+def get_foreground_window():
+    user32 = ctypes.windll.user32
+    _configure_window_api(user32)
+    return user32.GetForegroundWindow()
+
+
+def minimize_launcher_window(hwnd=None):
+    user32 = ctypes.windll.user32
+    _configure_window_api(user32)
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindowAsync.restype = wintypes.BOOL
+
+    hwnd = hwnd or user32.GetForegroundWindow()
+    if not hwnd:
+        print("[launcher_server] No foreground window was found to minimize.")
+        return None
+
+    print(f"[launcher_server] Minimizing launcher window {hwnd}.")
+    user32.ShowWindow(hwnd, 6)
+    if not user32.IsIconic(hwnd):
+        user32.ShowWindowAsync(hwnd, 6)
+    if not user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 11)
+    if not user32.IsIconic(hwnd):
+        print(
+            "[launcher_server] Windows did not confirm that the launcher "
+            "window was minimized."
+        )
+    else:
+        print("[launcher_server] Launcher window minimized.")
+    return hwnd
+
+
+def restore_launcher_window(hwnd):
+    global _WEBGL_LAUNCHER_WINDOW
+
+    if not hwnd:
+        return False
+
+    user32 = ctypes.windll.user32
+    _configure_window_api(user32)
+    user32.ShowWindow(hwnd, 9)
+
+    activated = False
+    for _ in range(10):
+        if force_window_to_front(hwnd):
+            activated = True
+            break
+        time.sleep(0.1)
+
+    with _WEBGL_BROWSER_LOCK:
+        if _WEBGL_LAUNCHER_WINDOW == hwnd:
+            _WEBGL_LAUNCHER_WINDOW = None
+
+    if not activated:
+        print(
+            "[launcher_server] Could not bring the launcher window "
+            "to the foreground after the WebGL game closed."
+        )
+    else:
+        print("[launcher_server] Launcher window restored.")
+    return activated
+
+
+def monitor_webgl_window(process, launcher_hwnd, expected_title=None):
+    if not launcher_hwnd:
+        return
+
+    user32 = ctypes.windll.user32
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    window_handle = None
+
+    while window_handle is None:
+        process_pids = get_process_tree_pids(process.pid)
+        windows = _filter_windows_by_title(
+            find_windows_for_pids(process_pids),
+            expected_title,
+        )
+        if windows:
+            window_handle = windows[0]
+        elif not is_any_process_alive(process_pids):
+            restore_launcher_window(launcher_hwnd)
+            return
+        else:
+            time.sleep(0.25)
+
+    if window_handle is not None:
+        while user32.IsWindow(window_handle):
+            time.sleep(0.25)
+
+    restore_launcher_window(launcher_hwnd)
+
+
+def schedule_webgl_close_monitor(process, launcher_hwnd, expected_title=None):
+    if launcher_hwnd:
+        threading.Thread(
+            target=monitor_webgl_window,
+            args=(process, launcher_hwnd, expected_title),
+            daemon=True,
+        ).start()
 
 
 # ============================================================
@@ -1168,6 +1419,48 @@ class Handler(BaseHTTPRequestHandler):
 
         if url_path == "/games":
             self._json_response(200, discover_games())
+            return
+
+        if url_path == "/webgl-wrapper":
+            query = parse_qs(urlparse(self.path).query)
+            game_id = query.get("id", [""])[0]
+            game = next(
+                (
+                    candidate
+                    for candidate in discover_games()
+                    if candidate["kind"] == "webgl"
+                    and candidate["id"] == game_id
+                ),
+                None,
+            )
+            if game is None:
+                self.send_error(404, "WebGL game not found")
+                return
+
+            try:
+                wrapper = WEBGL_WRAPPER_FILE.read_text(encoding="utf-8")
+            except OSError as error:
+                self.send_error(500, f"Could not read WebGL wrapper: {error}")
+                return
+
+            wrapper = wrapper.replace(
+                "__WEBGL_GAME_URL__",
+                html.escape(
+                    f"http://127.0.0.1:{self.server.server_port}"
+                    f"{urlparse(game['exe']).path}",
+                    quote=True,
+                ),
+            ).replace(
+                "__WEBGL_GAME_NAME__",
+                html.escape(game["name"]),
+            )
+            data = wrapper.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
             return
 
 
@@ -1527,6 +1820,204 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json_response(201, {"ok": True, "game": manifest})
 
+    def _finish_game_edit(self):
+        payload = self._read_json_payload()
+        if payload is None:
+            return
+
+        upload_id = payload.get("uploadId")
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+            self._json_response(400, {"ok": False, "error": "Invalid upload ID"})
+            return
+
+        stage = ACTIVE_UPLOADS.get(upload_id)
+        if stage is None or not stage.is_dir():
+            self._json_response(404, {"ok": False, "error": "Upload session not found"})
+            return
+
+        game_id = payload.get("gameId")
+        if not isinstance(game_id, str):
+            self._json_response(400, {"ok": False, "error": "Choose a game to edit"})
+            return
+
+        game = next((item for item in discover_games() if item["id"] == game_id), None)
+        if game is None:
+            self._json_response(404, {"ok": False, "error": "Game not found in the catalog"})
+            return
+
+        game_kind, relative_game_dir = game_id.split(":", 1)
+        games_root = ARCADE_GAMES_DIR if game_kind == "desktop" else WEBGL_GAMES_DIR
+        game_dir = games_root / Path(*PurePosixPath(relative_game_dir).parts)
+        manifest_path = game_dir / "game.json"
+
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            self._json_response(500, {"ok": False, "error": f"Could not read game manifest: {error}"})
+            return
+
+        replace_files = payload.get("replaceFiles")
+        if not isinstance(replace_files, bool):
+            self._json_response(400, {"ok": False, "error": "Choose whether to replace game files"})
+            return
+
+        entry_point = None
+        if replace_files:
+            try:
+                entry_point = _safe_upload_relative_path(payload.get("entryPoint"))
+            except ValueError as error:
+                self._json_response(400, {"ok": False, "error": str(error)})
+                return
+
+            expected_extension = ".exe" if game_kind == "desktop" else ".html"
+            uploaded_entry = stage / "files" / entry_point
+            if uploaded_entry.suffix.lower() != expected_extension or not uploaded_entry.is_file():
+                description = "an executable" if game_kind == "desktop" else "an HTML entry page"
+                self._json_response(
+                    400,
+                    {"ok": False, "error": f"Select {description} from the replacement folder"},
+                )
+                return
+
+        poster_files = [
+            path
+            for path in stage.glob("poster.*")
+            if path.suffix.lower() in SUPPORTED_POSTER_EXTENSIONS and path.is_file()
+        ]
+        if len(poster_files) > 1:
+            self._json_response(400, {"ok": False, "error": "Upload only one poster image"})
+            return
+        if not replace_files and not poster_files:
+            self._json_response(400, {"ok": False, "error": "Choose replacement game files, a poster, or both"})
+            return
+
+        try:
+            old_poster = _resolve_manifest_path(
+                manifest.get("poster"),
+                POSTERS_DIR,
+                POSTERS_DIR,
+                "poster",
+            )
+        except (TypeError, ValueError) as error:
+            self._json_response(400, {"ok": False, "error": f"Existing game poster is invalid: {error}"})
+            return
+
+        updated_manifest = dict(manifest)
+        launch_field = "exe" if game_kind == "desktop" else "html"
+        if entry_point is not None:
+            updated_manifest[launch_field] = (Path("files") / entry_point).as_posix()
+
+        new_poster = None
+        if poster_files:
+            new_poster = POSTERS_DIR / (
+                f"{game_dir.name}-updated-{upload_id[:8]}{poster_files[0].suffix.lower()}"
+            )
+            if new_poster.exists():
+                self._json_response(409, {"ok": False, "error": "Could not create a unique poster file"})
+                return
+            updated_manifest["poster"] = new_poster.name
+
+        edit_temp_dir = game_dir.parent / f".launcher-edit-{upload_id}"
+        candidate_dir = edit_temp_dir / "replacement"
+        backup_dir = edit_temp_dir / "previous-game"
+        manifest_temp = game_dir / f".game-{upload_id}.json"
+        poster_created = False
+        game_replaced = False
+        preserve_recovery = False
+        warnings = []
+
+        try:
+            if new_poster:
+                with poster_files[0].open("rb") as source, new_poster.open("xb") as target:
+                    poster_created = True
+                    shutil.copyfileobj(source, target)
+
+            if replace_files:
+                edit_temp_dir.mkdir()
+                candidate_dir.mkdir()
+                shutil.move(str(stage / "files"), str(candidate_dir / "files"))
+                (candidate_dir / "game.json").write_text(
+                    json.dumps(updated_manifest, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                shutil.move(str(game_dir), str(backup_dir))
+                shutil.move(str(candidate_dir), str(game_dir))
+                game_replaced = True
+            else:
+                manifest_temp.write_text(
+                    json.dumps(updated_manifest, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(manifest_temp, manifest_path)
+        except OSError as error:
+            if backup_dir.exists():
+                try:
+                    if game_dir.is_symlink() or game_dir.is_file():
+                        game_dir.unlink()
+                    elif game_dir.exists():
+                        shutil.rmtree(game_dir)
+                    shutil.move(str(backup_dir), str(game_dir))
+                except OSError as restore_error:
+                    preserve_recovery = True
+                    print(
+                        "[launcher_server] Could not restore the previous game; "
+                        f"preserving recovery files at {backup_dir}: {restore_error}"
+                    )
+                    error = OSError(f"{error}; restoring the previous game also failed: {restore_error}")
+            if candidate_dir.exists():
+                try:
+                    shutil.rmtree(candidate_dir)
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not clean up {candidate_dir}: {cleanup_error}")
+                    preserve_recovery = True
+            if edit_temp_dir.exists() and not preserve_recovery:
+                try:
+                    shutil.rmtree(edit_temp_dir)
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not clean up {edit_temp_dir}: {cleanup_error}")
+            if manifest_temp.exists():
+                try:
+                    manifest_temp.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not remove {manifest_temp}: {cleanup_error}")
+            if poster_created and new_poster and new_poster.exists():
+                try:
+                    new_poster.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not remove {new_poster}: {cleanup_error}")
+            self._json_response(500, {"ok": False, "error": f"Could not update game: {error}"})
+            return
+
+        if game_replaced and edit_temp_dir.exists():
+            try:
+                shutil.rmtree(edit_temp_dir)
+            except OSError as error:
+                preserve_recovery = True
+                warning = f"Updated game, but could not remove its recovery folder: {error}"
+                warnings.append(warning)
+                print(f"[launcher_server] {warning}")
+
+        if new_poster and old_poster != new_poster and not _poster_is_referenced(old_poster):
+            try:
+                old_poster.unlink(missing_ok=True)
+            except OSError as error:
+                warning = f"Updated game, but could not remove its previous poster: {error}"
+                warnings.append(warning)
+                print(f"[launcher_server] {warning}")
+
+        ACTIVE_UPLOADS.pop(upload_id, None)
+        try:
+            shutil.rmtree(stage)
+        except OSError as error:
+            warning = f"Updated game, but could not remove its upload staging folder: {error}"
+            warnings.append(warning)
+            print(f"[launcher_server] {warning}")
+
+        self._json_response(
+            200,
+            {"ok": True, "game": updated_manifest, "warnings": warnings},
+        )
+
     # ========================================================
     # POST /launch
     # ========================================================
@@ -1534,6 +2025,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
 
         url_path = urlparse(self.path).path
+
+        if url_path == "/close-webgl":
+            if not self._is_same_origin_request():
+                self._json_response(
+                    403,
+                    {"ok": False, "error": "Request origin is not allowed"},
+                )
+                return
+
+            closed, message = close_webgl_game()
+            if closed:
+                response = {"ok": True, "message": message}
+            else:
+                response = {"ok": False, "error": message}
+            self._json_response(
+                200 if closed else 409,
+                response,
+            )
+            return
 
         if url_path.startswith("/games") and not self._is_same_origin_request():
             self._json_response(403, {"ok": False, "error": "Request origin is not allowed"})
@@ -1553,6 +2063,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url_path == "/games":
             self._finish_game_upload()
+            return
+        if url_path == "/games/edit":
+            self._finish_game_edit()
             return
         if url_path != "/launch":
             self.send_error(404, "Unknown POST endpoint")
@@ -1633,6 +2146,56 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
 
+            return
+
+        if webgl_arg:
+            if exe_arg:
+                self._json_response(
+                    400,
+                    {
+                        "ok": False,
+                        "error": "Provide either an executable path or a WebGL page URL, not both",
+                    },
+                )
+                return
+            if not validators.url(webgl_arg):
+                self._json_response(
+                    400,
+                    {
+                        "ok": False,
+                        "error": "The WebGL page must have a valid URL",
+                    },
+                )
+                return
+
+            webgl_game = next(
+                (
+                    game
+                    for game in discover_games()
+                    if game["kind"] == "webgl" and game["exe"] == webgl_arg
+                ),
+                None,
+            )
+            if webgl_game is None:
+                self._json_response(
+                    400,
+                    {
+                        "ok": False,
+                        "error": "The WebGL page is not in the launcher catalog",
+                    },
+                )
+                return
+
+            wrapper_url = (
+                f"/webgl-wrapper?{urlencode({'id': webgl_game['id']})}"
+            )
+            self._json_response(
+                200,
+                {
+                    "ok": True,
+                    "url": wrapper_url,
+                },
+            )
             return
 
 
@@ -1748,14 +2311,7 @@ class Handler(BaseHTTPRequestHandler):
             # immediately return to the browser.
             # ----------------------------------------------------
 
-            threading.Thread(
-                target=wait_for_game_window,
-                args=(
-                    process,
-                    exe
-                ),
-                daemon=True
-            ).start()
+            schedule_window_activation(process, exe)
 
 
             # ----------------------------------------------------
@@ -1906,30 +2462,110 @@ def _find_kiosk_browser():
     return None
 
 
-def _kiosk_browser_command(browser, url):
+def _kiosk_browser_command(browser, url, user_data_dir=None):
     executable, browser_kind = browser
     command = [str(executable), "--kiosk", "--no-first-run", "--new-window"]
 
     if browser_kind == "edge":
         command.append("--edge-kiosk-type=fullscreen")
 
+    if user_data_dir:
+        command.append(f"--user-data-dir={user_data_dir}")
+
     command.append(url)
     return command
 
 
-def open_webgl_game(url):
+def open_webgl_game(url, window_title=None):
+    global _WEBGL_BROWSER_PROCESS, _WEBGL_LAUNCHER_WINDOW
+    global _WEBGL_BROWSER_WINDOW_TITLE
+
     browser = _find_kiosk_browser()
-    if browser:
-        return subprocess.Popen(_kiosk_browser_command(browser, url))
+    if not browser:
+        raise RuntimeError(
+            "Fullscreen WebGL launch requires Google Chrome or Microsoft Edge."
+        )
 
-    print(
-        "[launcher_server] Chrome and Edge were not found; "
-        "opening WebGL game in the default browser (fullscreen is not guaranteed)."
-    )
-    if not webbrowser.open(url):
-        raise RuntimeError("Could not open the WebGL game in the default browser")
+    with _WEBGL_BROWSER_LOCK:
+        if _WEBGL_BROWSER_PROCESS is not None:
+            if _WEBGL_BROWSER_PROCESS.poll() is None:
+                raise RuntimeError(
+                    "A WebGL game is already open. Close it before launching another."
+                )
+            _WEBGL_BROWSER_PROCESS = None
+            _WEBGL_BROWSER_WINDOW_TITLE = None
 
-    return None
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        profile_root = (
+            Path(local_app_data)
+            if local_app_data
+            else Path.home() / "AppData" / "Local"
+        )
+        profile_dir = (
+            profile_root / "InterArcade" / "WebGLBrowserProfiles" / browser[1]
+        )
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        launcher_hwnd = get_foreground_window()
+        process = subprocess.Popen(
+            _kiosk_browser_command(browser, url, profile_dir)
+        )
+
+        _WEBGL_BROWSER_PROCESS = process
+        _WEBGL_LAUNCHER_WINDOW = launcher_hwnd
+        _WEBGL_BROWSER_WINDOW_TITLE = window_title
+        schedule_window_activation(
+            process,
+            browser[0],
+            "WebGL kiosk browser",
+            keep_topmost=True,
+            expected_title=window_title,
+            minimize_window_handle=launcher_hwnd,
+        )
+        schedule_webgl_close_monitor(
+            process,
+            launcher_hwnd,
+            expected_title=window_title,
+        )
+        return process
+
+
+def close_webgl_game():
+    global _WEBGL_BROWSER_PROCESS, _WEBGL_BROWSER_WINDOW_TITLE
+
+    with _WEBGL_BROWSER_LOCK:
+        process = _WEBGL_BROWSER_PROCESS
+        if process is None:
+            return False, "No WebGL game is currently open."
+
+        if process.poll() is not None:
+            _WEBGL_BROWSER_PROCESS = None
+            _WEBGL_BROWSER_WINDOW_TITLE = None
+            return False, "The WebGL browser is no longer running."
+
+        windows = _filter_windows_by_title(
+            find_windows_for_pids(get_process_tree_pids(process.pid)),
+            _WEBGL_BROWSER_WINDOW_TITLE,
+        )
+        if not windows:
+            return False, "Could not find the WebGL kiosk window."
+
+        post_message = ctypes.windll.user32.PostMessageW
+        post_message.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        post_message.restype = wintypes.BOOL
+
+        close_requested = any(
+            post_message(hwnd, 0x0010, 0, 0)
+            for hwnd in windows
+        )
+        if not close_requested:
+            return False, "Windows could not close the WebGL kiosk window."
+
+        return True, "Closing WebGL game."
 
 
 def open_kiosk_browser(url):

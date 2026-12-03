@@ -1,0 +1,38 @@
+#command-dialog {
+  width: min(90vw, 520px);
+}
+
+.command-menu > h2,
+#text-size-form > h2,
+#edit-game-form > h2 {
+  color: #ffd66b;
+}
+
+.command-list {
+  display: grid;
+  gap: 10px;
+  margin: 20px 0;
+}
+
+.command-list button {
+  min-height: 52px;
+  padding: 10px 14px;
+  border: 1px solid #9298a9;
+  border-radius: 5px;
+  background: #252b3e;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.command-list button:hover,
+.command-list button:focus-visible {
+  border-color: #ffd66b;
+  background: #353d55;
+}
+
+#edit-game-status {
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+}

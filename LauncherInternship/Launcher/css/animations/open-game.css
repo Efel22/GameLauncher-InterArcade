@@ -83,7 +83,7 @@
 
     .loading-title {
       color: white;
-      font-size: 28px;
+      font-size: calc(28px * var(--text-size-scale));
       margin-bottom: 20px;
     }
 
@@ -102,7 +102,7 @@
 
     .loading-text {
       color: white;
-      font-size: 18px;
+      font-size: calc(18px * var(--text-size-scale));
       margin-bottom: 12px;
     }
 

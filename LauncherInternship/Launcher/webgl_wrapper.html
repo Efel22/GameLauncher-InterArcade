@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__WEBGL_GAME_NAME__ - Inter Arcade</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Arial, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    #game-frame {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    #close-game {
+      position: fixed;
+      z-index: 2147483647;
+      top: max(12px, env(safe-area-inset-top));
+      right: max(12px, env(safe-area-inset-right));
+      min-width: 46px;
+      min-height: 46px;
+      padding: 8px 14px;
+      border: 2px solid #fff;
+      border-radius: 8px;
+      background: #a51d27;
+      color: #fff;
+      font: 700 17px/1 Arial, sans-serif;
+      cursor: pointer;
+    }
+
+    #close-game:hover,
+    #close-game:focus-visible {
+      background: #d12b37;
+      outline: 3px solid #ffd45a;
+      outline-offset: 2px;
+    }
+
+    #close-game:disabled {
+      cursor: wait;
+      opacity: 0.75;
+    }
+
+  </style>
+</head>
+<body>
+  <iframe
+    id="game-frame"
+    src="__WEBGL_GAME_URL__"
+    title="__WEBGL_GAME_NAME__"
+    allow="autoplay; fullscreen"
+    allowfullscreen
+  ></iframe>
+  <button id="close-game" type="button" aria-label="Close game">X</button>
+
+  <script>
+    const gameFrame = document.getElementById("game-frame");
+    const closeButton = document.getElementById("close-game");
+
+    gameFrame.addEventListener("load", () => {
+      gameFrame.focus();
+      gameFrame.contentWindow.focus();
+    });
+
+    closeButton.addEventListener("click", () => {
+      window.location.replace("/");
+    });
+  </script>
+</body>
+</html>

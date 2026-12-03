@@ -23,7 +23,7 @@
 
   font-family: Arial, sans-serif;
 
-  font-size: 34px;
+  font-size: calc(34px * var(--text-size-scale));
 
   line-height: 1;
 

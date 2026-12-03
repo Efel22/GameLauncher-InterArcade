@@ -1,4 +1,7 @@
-#add-game-dialog {
+#add-game-dialog,
+#command-dialog,
+#text-size-dialog,
+#edit-game-dialog {
   width: min(90vw, 560px);
   max-height: 85vh;
   padding: 28px;
@@ -11,11 +14,17 @@
   font: inherit;
 }
 
-#add-game-dialog::backdrop {
+#add-game-dialog::backdrop,
+#command-dialog::backdrop,
+#text-size-dialog::backdrop,
+#edit-game-dialog::backdrop {
   background: rgba(0, 0, 0, 0.78);
 }
 
-#add-game-dialog h2 {
+#add-game-dialog h2,
+#command-dialog h2,
+#text-size-dialog h2,
+#edit-game-dialog h2 {
   margin: 0 0 8px;
   font-size: 1.6rem;
 }
@@ -25,14 +34,19 @@
   color: #d0d3de;
 }
 
-#add-game-form label {
+#add-game-form label,
+#text-size-form label,
+#edit-game-form label {
   display: block;
   margin: 14px 0 6px;
   font-weight: 700;
 }
 
 #add-game-form input,
-#add-game-form select {
+#add-game-form select,
+#text-size-form select,
+#edit-game-form input,
+#edit-game-form select {
   box-sizing: border-box;
   width: 100%;
   min-height: 42px;
@@ -44,16 +58,21 @@
   font: inherit;
 }
 
-#add-game-form input[type="file"] {
+#add-game-form input[type="file"],
+#edit-game-form input[type="file"] {
   height: auto;
 }
 
-#add-game-form :focus-visible {
+#add-game-form :focus-visible,
+#text-size-form :focus-visible,
+#edit-game-form :focus-visible,
+#command-dialog :focus-visible {
   outline: 3px solid #ffd66b;
   outline-offset: 2px;
 }
 
-#add-game-status {
+#add-game-status,
+#edit-game-status {
   min-height: 1.5em;
   margin: 14px 0;
   color: #ffd66b;

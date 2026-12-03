@@ -1,4 +1,6 @@
 :root {
+  --text-size-scale: 1;
+
   /* ---- Core palette ---- */
 
   --green-deep: #016c33;
@@ -18,9 +20,9 @@
   --text-gametitle: #ffffff;
   --text-type: #ffffff;
 
-  --font-size-gametitle: 30px;
-  --font-size-gametype: 15px;
-  --font-size-carouselhint: 30px;
+  --font-size-gametitle: calc(30px * var(--text-size-scale));
+  --font-size-gametype: calc(15px * var(--text-size-scale));
+  --font-size-carouselhint: calc(30px * var(--text-size-scale));
 
   --font: "Audiowide";
 
@@ -49,4 +51,12 @@
   --cart-inset-right: 20%; */
   --cart-inset-bottom: 12.5%;
   --cart-radius: 1px;
+}
+
+:root[data-text-size="small"] {
+  --text-size-scale: 0.85;
+}
+
+:root[data-text-size="large"] {
+  --text-size-scale: 1.15;
 }

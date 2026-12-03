@@ -16,6 +16,7 @@
     <link href="/Launcher/css/carousel/browse-instructions.css" rel="stylesheet">
     <link href="/Launcher/css/launch_game_toast.css" rel="stylesheet">
     <link href="/Launcher/css/add-game-dialog.css" rel="stylesheet">
+    <link href="/Launcher/css/command-menu.css" rel="stylesheet">
     <link href="/Launcher/css/responsive-adjustments.css" rel="stylesheet">
     <link href="/Launcher/css/animations/open-game.css" rel="stylesheet">
   </head>
@@ -96,7 +97,7 @@
 
       <!-- CONTROL HINT -->
       <div class="carousel-hint">
-        Use ← → or D-pad / left stick to browse • Press Enter or A to play • Ctrl+Shift+A to add a game
+        Use ← → or D-pad / left stick to browse • Press Enter or A to play
       </div>
 
       <!-- FOOTER STRIP -->
@@ -131,7 +132,39 @@
       </div>
     </div>
 
-    <dialog id="add-game-dialog" aria-labelledby="add-game-title">
+    <dialog id="command-dialog" class="launcher-dialog" aria-labelledby="command-title">
+      <div class="command-menu">
+        <h2 id="command-title">Launcher commands</h2>
+        <p class="add-game-description">Choose an action. Use the up and down arrows, then press Enter.</p>
+        <div id="command-list" class="command-list" role="menu" aria-label="Launcher commands">
+          <button type="button" role="menuitem" id="change-text-size-command">Change text size</button>
+          <button type="button" role="menuitem" id="add-game-command">Add game</button>
+          <button type="button" role="menuitem" id="edit-game-command">Edit game</button>
+        </div>
+        <div class="add-game-actions">
+          <button type="button" id="close-command-menu">Close</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="text-size-dialog" class="launcher-dialog" aria-labelledby="text-size-title">
+      <form id="text-size-form">
+        <h2 id="text-size-title">Change text size</h2>
+        <p class="add-game-description">Choose a size for launcher text. Your choice is saved on this computer.</p>
+        <label for="text-size-select">Text size</label>
+        <select id="text-size-select">
+          <option value="small">Small</option>
+          <option value="default">Default</option>
+          <option value="large">Large</option>
+        </select>
+        <div class="add-game-actions">
+          <button type="button" id="cancel-text-size">Cancel</button>
+          <button type="submit">Apply</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="add-game-dialog" class="launcher-dialog" aria-labelledby="add-game-title">
       <form id="add-game-form">
         <h2 id="add-game-title">Add a game</h2>
         <p class="add-game-description">
@@ -180,6 +213,48 @@
         <div class="add-game-actions">
           <button id="cancel-add-game" type="button">Cancel</button>
           <button id="submit-add-game" type="submit">Add game</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="edit-game-dialog" class="launcher-dialog" aria-labelledby="edit-game-title">
+      <form id="edit-game-form">
+        <h2 id="edit-game-title">Edit a game</h2>
+        <p class="add-game-description">
+          Choose a game. Select a complete folder to replace all its installed files, a poster to change its artwork, or both.
+        </p>
+
+        <label for="edit-game-target">Game to edit</label>
+        <select id="edit-game-target" required></select>
+
+        <label for="edit-game-folder">Replacement game folder (optional)</label>
+        <input
+          id="edit-game-folder"
+          name="folder"
+          type="file"
+          webkitdirectory
+          directory
+          multiple
+        >
+
+        <label id="edit-game-entry-label" for="edit-game-entry-point">Replacement game file</label>
+        <select id="edit-game-entry-point" name="entryPoint" disabled>
+          <option value="">Select a replacement folder first</option>
+        </select>
+
+        <label for="edit-game-poster">Replacement poster (optional)</label>
+        <input
+          id="edit-game-poster"
+          name="poster"
+          type="file"
+          accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+        >
+
+        <p id="edit-game-status" role="status" aria-live="polite"></p>
+
+        <div class="add-game-actions">
+          <button id="cancel-edit-game" type="button">Cancel</button>
+          <button id="submit-edit-game" type="submit">Save changes</button>
         </div>
       </form>
     </dialog>

@@ -429,29 +429,31 @@ document.getElementById("prevButton").addEventListener("click", previousGame);
 document.getElementById("nextButton").addEventListener("click", nextGame);
 
 /* ============================================================
-   OPEN THE ADD-GAME FORM
+   OPEN THE COMMAND MENU
    ============================================================ */
+
+function isLauncherDialogOpen() {
+  return Boolean(document.querySelector("dialog[open]"));
+}
+
+function openCommandMenu() {
+  const dialog = document.getElementById("command-dialog");
+  if (!isLauncherDialogOpen()) {
+    dialog.showModal();
+    document.getElementById("change-text-size-command").focus();
+  }
+}
 
 document.addEventListener("keydown", (event) => {
   if (
     event.ctrlKey &&
     event.shiftKey &&
     !event.altKey &&
-    event.key.toLowerCase() === "a"
+    event.key.toLowerCase() === "a" &&
+    !isLauncherDialogOpen()
   ) {
     event.preventDefault();
-
-    const dialog = document.getElementById("add-game-dialog");
-    if (!dialog.open) {
-      document.getElementById("add-game-form").reset();
-    document.getElementById("new-game-entry-point").innerHTML =
-      '<option value="">Select a game folder first</option>';
-    document.getElementById("new-game-entry-point").disabled = true;
-      document.getElementById("add-game-status").textContent = "";
-    updateEntryPointOptions();
-      dialog.showModal();
-      document.getElementById("new-game-name").focus();
-    }
+    openCommandMenu();
   }
 });
 
@@ -460,7 +462,7 @@ document.addEventListener("keydown", (event) => {
    ============================================================ */
 
 document.addEventListener("keydown", (event) => {
-  if (document.getElementById("add-game-dialog").open) {
+  if (isLauncherDialogOpen()) {
     return;
   }
 
@@ -510,7 +512,7 @@ let gamepadDirection = 0;
 let nextGamepadMoveAt = 0;
 
 function pollGamepad(timestamp) {
-  if (document.getElementById("add-game-dialog").open) {
+  if (isLauncherDialogOpen()) {
     previousGamepadA = false;
     gamepadDirection = 0;
     requestAnimationFrame(pollGamepad);
@@ -580,14 +582,23 @@ function pollGamepad(timestamp) {
 
 function launchGame(game) {
   if (typeof game.exe === "string" && /^https?:\/\//i.test(game.exe)) {
-    // Open from the user gesture so the WebGL page can close its own window.
-    const gameWindow = window.open(game.exe, "_blank");
-    if (!gameWindow) {
-      showToast("The browser blocked the game window. Allow pop-ups for the launcher.");
-      return;
-    }
+    fetch("/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ html: game.exe }),
+    })
+      .then(readApiResponse)
+      .then(({ url }) => {
+        if (typeof url !== "string" || !url.startsWith("/webgl-wrapper?")) {
+          throw new Error("The server did not return a WebGL wrapper URL.");
+        }
 
-    gameWindow.focus();
+        window.open(url, "_self");
+      })
+      .catch((error) => {
+        console.error(`Could not open WebGL game "${game.name}":`, error);
+        showToast(`Could not open "${game.name}": ${error.message}`);
+      });
     return;
   }
 
@@ -920,79 +931,307 @@ async function refreshGameCatalog() {
   currentIndex = 0;
   renderGames(GAMES);
   document.querySelector(".carousel-hint").textContent = GAMES.length
-    ? "Use ← → or D-pad / left stick to browse • Press Enter or A to play • Ctrl+Shift+A to add a game"
-    : "No games found with both a valid game file and poster. Press Ctrl+Shift+A to add one.";
+    ? "Use ← → or D-pad / left stick to browse • Press Enter or A to play • Ctrl+Shift+A for commands"
+    : "No games found with both a valid game file and poster. Press Ctrl+Shift+A for commands.";
 }
+
+const commandDialog = document.getElementById("command-dialog");
+const commandList = document.getElementById("command-list");
+const textSizeDialog = document.getElementById("text-size-dialog");
+const textSizeForm = document.getElementById("text-size-form");
+const textSizeSelect = document.getElementById("text-size-select");
+const addGameDialog = document.getElementById("add-game-dialog");
+const addGameForm = document.getElementById("add-game-form");
+const addGameStatus = document.getElementById("add-game-status");
+const editGameDialog = document.getElementById("edit-game-dialog");
+const editGameForm = document.getElementById("edit-game-form");
+const editGameTarget = document.getElementById("edit-game-target");
+const editGameFolder = document.getElementById("edit-game-folder");
+const editGameEntryPoint = document.getElementById("edit-game-entry-point");
+const editGamePoster = document.getElementById("edit-game-poster");
+const editGameStatus = document.getElementById("edit-game-status");
+
+const TEXT_SIZE_STORAGE_KEY = "inter-arcade-text-size";
+const TEXT_SIZE_OPTIONS = new Set(["small", "default", "large"]);
+let currentTextSize = "default";
+let activeGameUploadId = null;
+let gameUploadInProgress = false;
+
+function applyTextSize(size, savePreference) {
+  if (!TEXT_SIZE_OPTIONS.has(size)) {
+    throw new Error(`Unsupported text size: ${size}`);
+  }
+
+  currentTextSize = size;
+  document.documentElement.dataset.textSize = size;
+
+  if (savePreference) {
+    try {
+      localStorage.setItem(TEXT_SIZE_STORAGE_KEY, size);
+      return true;
+    } catch (error) {
+      console.error("Could not save the text-size preference:", error);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+try {
+  const savedTextSize = localStorage.getItem(TEXT_SIZE_STORAGE_KEY);
+  if (savedTextSize && TEXT_SIZE_OPTIONS.has(savedTextSize)) {
+    applyTextSize(savedTextSize, false);
+  }
+} catch (error) {
+  console.error("Could not read the text-size preference:", error);
+}
+
+function openAddGameDialog() {
+  addGameForm.reset();
+  document.getElementById("new-game-entry-point").replaceChildren(
+    new Option("Select a game folder first", ""),
+  );
+  document.getElementById("new-game-entry-point").disabled = true;
+  addGameStatus.textContent = "";
+  updateEntryPointOptions();
+  commandDialog.close();
+  addGameDialog.showModal();
+  document.getElementById("new-game-name").focus();
+}
+
+function openEditGameDialog() {
+  editGameForm.reset();
+  editGameStatus.textContent = "";
+  editGameTarget.replaceChildren(new Option("Choose a game", ""));
+
+  GAMES.forEach((game) => {
+    const format = game.kind === "webgl" ? "WebGL" : "Windows";
+    editGameTarget.add(new Option(`${game.name} (${format})`, game.id));
+  });
+  editGameTarget.disabled = GAMES.length === 0;
+  editGameTarget.required = GAMES.length > 0;
+  updateEditEntryPointOptions();
+
+  commandDialog.close();
+  editGameDialog.showModal();
+  if (GAMES.length > 0) {
+    editGameTarget.focus();
+  } else {
+    editGameStatus.textContent = "There are no games in the catalog to edit.";
+    document.getElementById("cancel-edit-game").focus();
+  }
+}
+
+function openTextSizeDialog() {
+  textSizeSelect.value = currentTextSize;
+  commandDialog.close();
+  textSizeDialog.showModal();
+  textSizeSelect.focus();
+}
+
+document.getElementById("change-text-size-command").addEventListener("click", openTextSizeDialog);
+document.getElementById("add-game-command").addEventListener("click", openAddGameDialog);
+document.getElementById("edit-game-command").addEventListener("click", openEditGameDialog);
+document.getElementById("close-command-menu").addEventListener("click", () => commandDialog.close());
+document.getElementById("cancel-text-size").addEventListener("click", () => textSizeDialog.close());
+
+commandList.addEventListener("keydown", (event) => {
+  const items = Array.from(commandList.querySelectorAll('[role="menuitem"]'));
+  const currentIndex = items.indexOf(document.activeElement);
+  let nextIndex = currentIndex;
+
+  if (event.key === "ArrowDown") {
+    nextIndex = (currentIndex + 1) % items.length;
+  } else if (event.key === "ArrowUp") {
+    nextIndex = (currentIndex - 1 + items.length) % items.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = items.length - 1;
+  } else {
+    return;
+  }
+
+  event.preventDefault();
+  items[nextIndex].focus();
+});
+
+textSizeForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const saved = applyTextSize(textSizeSelect.value, true);
+  textSizeDialog.close();
+  showToast(saved
+    ? "Text size updated."
+    : "Text size changed for this session, but the preference could not be saved.");
+});
 
 const gameFolderInput = document.getElementById("new-game-folder");
 const gameFormatInput = document.getElementById("new-game-format");
 const entryPointSelect = document.getElementById("new-game-entry-point");
-const addGameDialog = document.getElementById("add-game-dialog");
-const addGameForm = document.getElementById("add-game-form");
-const addGameStatus = document.getElementById("add-game-status");
 const addGameSubmit = document.getElementById("submit-add-game");
 const addGameCancel = document.getElementById("cancel-add-game");
+const editGameSubmit = document.getElementById("submit-edit-game");
+const editGameCancel = document.getElementById("cancel-edit-game");
 
-let activeGameUploadId = null;
-let gameUploadInProgress = false;
-
-function updateEntryPointOptions() {
-  const gameKind = gameFormatInput.value;
+function setEntryPointOptions(input, select, label, gameKind, emptyPrefix) {
   const extension = gameKind === "webgl" ? ".html" : ".exe";
-  const emptyLabel = gameKind === "webgl"
-    ? "No HTML pages found in this folder"
-    : "No .exe files found in this folder";
   const entryLabel = gameKind === "webgl" ? "Main HTML page" : "Game executable";
-  const entryFiles = Array.from(gameFolderInput.files)
+  const entryFiles = Array.from(input.files)
     .filter((file) => file.name.toLowerCase().endsWith(extension))
     .sort((left, right) =>
       left.webkitRelativePath.localeCompare(right.webkitRelativePath),
     );
 
-  document.getElementById("new-game-entry-label").textContent = entryLabel;
-  entryPointSelect.replaceChildren();
+  label.textContent = entryLabel;
+  select.replaceChildren();
 
   if (entryFiles.length === 0) {
-    entryPointSelect.add(new Option(emptyLabel, ""));
-    entryPointSelect.disabled = true;
+    select.add(new Option(
+      `${emptyPrefix} ${gameKind === "webgl" ? "HTML pages" : ".exe files"} found in this folder`,
+      "",
+    ));
+    select.disabled = true;
+    select.required = false;
     return;
   }
 
-  entryPointSelect.add(new Option(`Choose ${entryLabel.toLowerCase()}`, ""));
+  select.add(new Option(`Choose ${entryLabel.toLowerCase()}`, ""));
   entryFiles.forEach((file) => {
-    entryPointSelect.add(new Option(file.webkitRelativePath, file.webkitRelativePath));
+    select.add(new Option(file.webkitRelativePath, file.webkitRelativePath));
   });
-  entryPointSelect.disabled = false;
+  select.disabled = false;
+  select.required = true;
 
   if (entryFiles.length === 1) {
-    entryPointSelect.value = entryFiles[0].webkitRelativePath;
+    select.value = entryFiles[0].webkitRelativePath;
+  }
+}
+
+function updateEntryPointOptions() {
+  setEntryPointOptions(
+    gameFolderInput,
+    entryPointSelect,
+    document.getElementById("new-game-entry-label"),
+    gameFormatInput.value,
+    "No",
+  );
+}
+
+function updateEditEntryPointOptions() {
+  const selectedGame = GAMES.find((game) => game.id === editGameTarget.value);
+  const gameKind = selectedGame?.kind || "desktop";
+  setEntryPointOptions(
+    editGameFolder,
+    editGameEntryPoint,
+    document.getElementById("edit-game-entry-label"),
+    gameKind,
+    "No replacement",
+  );
+  if (!editGameFolder.files.length) {
+    editGameEntryPoint.replaceChildren(
+      new Option("Select a replacement folder first", ""),
+    );
+    editGameEntryPoint.disabled = true;
+    editGameEntryPoint.required = false;
   }
 }
 
 gameFolderInput.addEventListener("change", updateEntryPointOptions);
 gameFormatInput.addEventListener("change", updateEntryPointOptions);
-
-addGameDialog.addEventListener("cancel", (event) => {
-  if (gameUploadInProgress) {
-    event.preventDefault();
-  }
+editGameTarget.addEventListener("change", () => {
+  editGameFolder.value = "";
+  updateEditEntryPointOptions();
 });
+editGameFolder.addEventListener("change", updateEditEntryPointOptions);
 
-addGameDialog.addEventListener("close", () => {
+async function beginGameUpload() {
+  const response = await fetch("/games/upload", { method: "POST" });
+  const result = await readApiResponse(response);
+  activeGameUploadId = result.uploadId;
+  return activeGameUploadId;
+}
+
+async function uploadGameFiles(uploadId, files, statusElement) {
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    const relativePath = file.webkitRelativePath;
+    if (!relativePath) {
+      throw new Error("The browser did not provide the selected folder's file paths.");
+    }
+
+    statusElement.textContent =
+      `Uploading game files (${index + 1} of ${files.length}): ${relativePath}`;
+    const response = await fetch(
+      `/games/upload-file?id=${encodeURIComponent(uploadId)}&path=${encodeURIComponent(relativePath)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+    );
+    await readApiResponse(response);
+  }
+}
+
+async function uploadGamePoster(uploadId, posterFile, statusElement) {
+  if (!posterFile) {
+    return;
+  }
+
+  statusElement.textContent = "Uploading poster...";
+  const response = await fetch(
+    `/games/upload-poster?id=${encodeURIComponent(uploadId)}&name=${encodeURIComponent(posterFile.name)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: posterFile,
+    },
+  );
+  await readApiResponse(response);
+}
+
+async function cancelActiveUpload() {
   if (!activeGameUploadId) {
     return;
   }
 
   const uploadId = activeGameUploadId;
   activeGameUploadId = null;
-  fetch(`/games/cancel-upload?id=${encodeURIComponent(uploadId)}`, {
-    method: "POST",
-  }).catch((error) => console.error("Could not cancel game upload:", error));
-});
+  try {
+    await readApiResponse(
+      await fetch(`/games/cancel-upload?id=${encodeURIComponent(uploadId)}`, {
+        method: "POST",
+      }),
+    );
+  } catch (error) {
+    console.error("Could not clean up the game upload:", error);
+  }
+}
+
+function registerUploadDialog(dialog) {
+  dialog.addEventListener("cancel", (event) => {
+    if (gameUploadInProgress) {
+      event.preventDefault();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    void cancelActiveUpload();
+  });
+}
+
+registerUploadDialog(addGameDialog);
+registerUploadDialog(editGameDialog);
 
 addGameCancel.addEventListener("click", () => {
   if (!gameUploadInProgress) {
     addGameDialog.close();
+  }
+});
+
+editGameCancel.addEventListener("click", () => {
+  if (!gameUploadInProgress) {
+    editGameDialog.close();
   }
 });
 
@@ -1019,54 +1258,16 @@ addGameForm.addEventListener("submit", async (event) => {
 
   try {
     addGameStatus.textContent = "Preparing upload...";
-    const beginResponse = await fetch("/games/upload", { method: "POST" });
-    const beginResult = await readApiResponse(beginResponse);
-    activeGameUploadId = beginResult.uploadId;
-
-    for (let index = 0; index < gameFiles.length; index += 1) {
-      const file = gameFiles[index];
-      const relativePath = file.webkitRelativePath;
-      if (!relativePath) {
-        throw new Error("The browser did not provide the selected folder's file paths.");
-      }
-
-      addGameStatus.textContent =
-        `Uploading game files (${index + 1} of ${gameFiles.length}): ${relativePath}`;
-      const uploadResponse = await fetch(
-        `/games/upload-file?id=${encodeURIComponent(activeGameUploadId)}&path=${encodeURIComponent(relativePath)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: file,
-        },
-      );
-      await readApiResponse(uploadResponse);
-    }
-
-    addGameStatus.textContent = "Uploading poster...";
-    const posterResponse = await fetch(
-      `/games/upload-poster?id=${encodeURIComponent(activeGameUploadId)}&name=${encodeURIComponent(posterFile.name)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: posterFile,
-      },
-    );
-    await readApiResponse(posterResponse);
+    const uploadId = await beginGameUpload();
+    await uploadGameFiles(uploadId, gameFiles, addGameStatus);
+    await uploadGamePoster(uploadId, posterFile, addGameStatus);
 
     addGameStatus.textContent = "Installing game files...";
-    const finishResponse = await fetch("/games", {
+    await readApiResponse(await fetch("/games", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        uploadId: activeGameUploadId,
-        name,
-        type: gameType,
-        gameKind,
-        entryPoint,
-      }),
-    });
-    await readApiResponse(finishResponse);
+      body: JSON.stringify({ uploadId, name, type: gameType, gameKind, entryPoint }),
+    }));
     activeGameUploadId = null;
 
     try {
@@ -1080,24 +1281,84 @@ addGameForm.addEventListener("submit", async (event) => {
   } catch (error) {
     console.error("Could not add game:", error);
     addGameStatus.textContent = `Could not add game: ${error.message}`;
-
-    if (activeGameUploadId) {
-      const uploadId = activeGameUploadId;
-      activeGameUploadId = null;
-      try {
-        await readApiResponse(
-          await fetch(`/games/cancel-upload?id=${encodeURIComponent(uploadId)}`, {
-            method: "POST",
-          }),
-        );
-      } catch (cleanupError) {
-        console.error("Could not clean up failed game upload:", cleanupError);
-      }
-    }
+    await cancelActiveUpload();
   } finally {
     gameUploadInProgress = false;
     addGameSubmit.disabled = false;
     addGameCancel.disabled = false;
+  }
+});
+
+editGameForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  const game = GAMES.find((item) => item.id === editGameTarget.value);
+  const gameFiles = Array.from(editGameFolder.files);
+  const posterFile = editGamePoster.files[0];
+  const entryPoint = editGameEntryPoint.value;
+  const replaceFiles = gameFiles.length > 0;
+
+  if (!game) {
+    editGameStatus.textContent = "Choose a game to edit.";
+    return;
+  }
+  if (!replaceFiles && !posterFile) {
+    editGameStatus.textContent = "Choose a replacement folder, a poster, or both.";
+    return;
+  }
+  if (replaceFiles && !entryPoint) {
+    editGameStatus.textContent = game.kind === "webgl"
+      ? "Choose the main HTML page from the replacement folder."
+      : "Choose the executable from the replacement folder.";
+    return;
+  }
+
+  gameUploadInProgress = true;
+  editGameSubmit.disabled = true;
+  editGameCancel.disabled = true;
+
+  try {
+    editGameStatus.textContent = "Preparing update...";
+    const uploadId = await beginGameUpload();
+    if (replaceFiles) {
+      await uploadGameFiles(uploadId, gameFiles, editGameStatus);
+    }
+    await uploadGamePoster(uploadId, posterFile, editGameStatus);
+
+    editGameStatus.textContent = "Updating game...";
+    const result = await readApiResponse(await fetch("/games/edit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uploadId,
+        gameId: game.id,
+        replaceFiles,
+        entryPoint: replaceFiles ? entryPoint : "",
+      }),
+    }));
+    activeGameUploadId = null;
+
+    let refreshWarning = "";
+    try {
+      await refreshGameCatalog();
+    } catch (error) {
+      console.error("Game was updated but the carousel could not refresh:", error);
+      refreshWarning = " The game list could not refresh; reload the launcher.";
+    }
+
+    editGameDialog.close();
+    const cleanupWarning = result.warnings?.length
+      ? " Some temporary files could not be cleaned up; check the launcher log."
+      : "";
+    showToast(`Updated "${game.name}".${refreshWarning}${cleanupWarning}`);
+  } catch (error) {
+    console.error("Could not update game:", error);
+    editGameStatus.textContent = `Could not update game: ${error.message}`;
+    await cancelActiveUpload();
+  } finally {
+    gameUploadInProgress = false;
+    editGameSubmit.disabled = false;
+    editGameCancel.disabled = false;
   }
 });
 

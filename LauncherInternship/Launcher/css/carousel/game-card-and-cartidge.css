@@ -135,7 +135,7 @@
 
   color: var(--ink);
 
-  font-size: 12px;
+  font-size: calc(12px * var(--text-size-scale));
 
   text-align: center;
 

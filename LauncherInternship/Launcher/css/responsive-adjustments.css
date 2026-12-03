@@ -4,7 +4,7 @@
 
 @media (max-width: 900px) {
   .title {
-    font-size: 36px;
+    font-size: calc(36px * var(--text-size-scale));
   }
 
   .carousel-btn {
@@ -12,7 +12,7 @@
 
     height: 48px;
 
-    font-size: 28px;
+    font-size: calc(28px * var(--text-size-scale));
   }
 
   .carousel-btn.left {
@@ -26,7 +26,7 @@
 
 @media (max-width: 650px) {
   .title {
-    font-size: 25px;
+    font-size: calc(25px * var(--text-size-scale));
   }
 
   .brand-logo-img {
@@ -42,11 +42,11 @@
   }
 
   .tab {
-    font-size: 19px;
+    font-size: calc(19px * var(--text-size-scale));
   }
 
   .game-on-btn {
-    font-size: 16px;
+    font-size: calc(16px * var(--text-size-scale));
 
     padding: 8px 16px;
   }
