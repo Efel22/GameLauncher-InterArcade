@@ -1,6 +1,6 @@
-# Inter Arcade Games
+# GameLauncher-Inter Arcade
 
-Inter Arcade Games is a Windows arcade launcher for browsing and starting desktop games and Unity WebGL games. Its catalog is built from `game.json` manifests, so games can be added without editing a hard-coded list. The launcher includes a carousel interface, keyboard and Xbox-compatible gamepad controls, and a keyboard-accessible form for copying new game folders into the project.
+Inter Arcade is a Windows arcade launcher for browsing and starting desktop games and Unity WebGL games. Its catalog is built from `game.json` manifests, so games can be added without editing a hard-coded list. The launcher includes a carousel interface, keyboard and Xbox-compatible gamepad controls, and a keyboard-accessible form for copying new game folders into the project.
 
 ---
 
