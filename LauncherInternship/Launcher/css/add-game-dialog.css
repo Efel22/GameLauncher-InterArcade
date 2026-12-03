@@ -1,0 +1,84 @@
+#add-game-dialog {
+  width: min(90vw, 560px);
+  max-height: 85vh;
+  padding: 28px;
+  overflow: auto;
+  border: 2px solid #e8b547;
+  border-radius: 12px;
+  background: #171b2a;
+  color: #fff;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6);
+  font: inherit;
+}
+
+#add-game-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.78);
+}
+
+#add-game-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 1.6rem;
+}
+
+.add-game-description {
+  margin: 0 0 20px;
+  color: #d0d3de;
+}
+
+#add-game-form label {
+  display: block;
+  margin: 14px 0 6px;
+  font-weight: 700;
+}
+
+#add-game-form input,
+#add-game-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #9298a9;
+  border-radius: 5px;
+  background: #fff;
+  color: #171b2a;
+  font: inherit;
+}
+
+#add-game-form input[type="file"] {
+  height: auto;
+}
+
+#add-game-form :focus-visible {
+  outline: 3px solid #ffd66b;
+  outline-offset: 2px;
+}
+
+#add-game-status {
+  min-height: 1.5em;
+  margin: 14px 0;
+  color: #ffd66b;
+  overflow-wrap: anywhere;
+}
+
+.add-game-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.add-game-actions button {
+  min-height: 42px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 5px;
+  background: #e8b547;
+  color: #171b2a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.add-game-actions button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}

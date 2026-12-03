@@ -15,11 +15,13 @@ rem merely has this file open.
 powershell -NoProfile -Command ^
     "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%%'\" | Where-Object { $_.CommandLine -like '*__launcher.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
 
-rem Kill ONLY the kiosk Chrome window (matched by --kiosk in its command
-rem line) - not your regular Chrome windows/tabs on this PC.
+rem Kill ONLY the kiosk browser windows (matched by --kiosk in their command
+rem lines) - not your regular browser windows/tabs on this PC.
 powershell -NoProfile -Command ^
     "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { $_.CommandLine -like '*--kiosk*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+ powershell -NoProfile -Command ^
+    "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*--kiosk*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
 
 echo Done - watchdog, server, and kiosk window are stopped. Your regular
-echo Chrome windows/tabs were left alone.
+echo browser windows/tabs were left alone.
 pause

@@ -15,6 +15,7 @@
     <link href="/Launcher/css/carousel/game-data.css" rel="stylesheet">
     <link href="/Launcher/css/carousel/browse-instructions.css" rel="stylesheet">
     <link href="/Launcher/css/launch_game_toast.css" rel="stylesheet">
+    <link href="/Launcher/css/add-game-dialog.css" rel="stylesheet">
     <link href="/Launcher/css/responsive-adjustments.css" rel="stylesheet">
     <link href="/Launcher/css/animations/open-game.css" rel="stylesheet">
   </head>
@@ -95,7 +96,7 @@
 
       <!-- CONTROL HINT -->
       <div class="carousel-hint">
-        Use ← → to browse • Click the center game to play
+        Use ← → or D-pad / left stick to browse • Press Enter or A to play • Ctrl+Shift+A to add a game
       </div>
 
       <!-- FOOTER STRIP -->
@@ -129,6 +130,59 @@
         </div>
       </div>
     </div>
+
+    <dialog id="add-game-dialog" aria-labelledby="add-game-title">
+      <form id="add-game-form">
+        <h2 id="add-game-title">Add a game</h2>
+        <p class="add-game-description">
+          Choose a Windows or WebGL game folder, its launch file, and a poster.
+        </p>
+
+        <label for="new-game-name">Game name</label>
+        <input id="new-game-name" name="name" type="text" maxlength="100" required>
+
+        <label for="new-game-type">Game type</label>
+        <input id="new-game-type" name="type" type="text" maxlength="50" placeholder="Game">
+
+        <label for="new-game-format">Game format</label>
+        <select id="new-game-format" name="format">
+          <option value="desktop">Windows executable</option>
+          <option value="webgl">WebGL game</option>
+        </select>
+
+        <label for="new-game-folder">Game folder</label>
+        <input
+          id="new-game-folder"
+          name="folder"
+          type="file"
+          webkitdirectory
+          directory
+          multiple
+          required
+        >
+
+        <label id="new-game-entry-label" for="new-game-entry-point">Game executable</label>
+        <select id="new-game-entry-point" name="entryPoint" required disabled>
+          <option value="">Select a game folder first</option>
+        </select>
+
+        <label for="new-game-poster">Poster image</label>
+        <input
+          id="new-game-poster"
+          name="poster"
+          type="file"
+          accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+          required
+        >
+
+        <p id="add-game-status" role="status" aria-live="polite"></p>
+
+        <div class="add-game-actions">
+          <button id="cancel-add-game" type="button">Cancel</button>
+          <button id="submit-add-game" type="submit">Add game</button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="toast"></div>
     

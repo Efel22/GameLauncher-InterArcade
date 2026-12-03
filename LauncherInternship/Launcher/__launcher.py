@@ -5,7 +5,7 @@ Local helper for launcher.html.
 
 Features:
     - Serves launcher.html and assets
-    - Opens Google Chrome automatically in kiosk mode
+    - Opens Google Chrome automatically in kiosk mode, with Edge as a fallback
     - Launches local .exe games
     - Finds the actual game window (including child processes
       spawned by launcher/bootstrapper executables)
@@ -21,28 +21,33 @@ USAGE
 
        python launcher_server.py
 
-3. Chrome will automatically open the launcher in kiosk mode.
+3. Chrome will automatically open the launcher in kiosk mode. If Chrome is
+   unavailable, Microsoft Edge opens in fullscreen kiosk mode.
 
 4. Click a game poster to launch the game.
 
 5. The game should be brought to the foreground automatically.
 
-6. When the game closes, Chrome remains open with the launcher.
+6. When the game closes, the browser remains open with the launcher.
 """
 
 
 import json
+import os
+import re
+import shutil
 import subprocess
 import webbrowser
 import time
 import threading
 import ctypes
 import ctypes.wintypes as wintypes
+import uuid
 import validators
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import urlparse
+from pathlib import Path, PurePosixPath
+from urllib.parse import parse_qs, urlparse
 
 
 # ============================================================
@@ -70,6 +75,18 @@ PORT = 8765
 #
 
 WEB_ROOT = BASE_DIR.parent
+
+ARCADE_GAMES_DIR = WEB_ROOT.parent / "ArcadeGames"
+
+WEBGL_GAMES_DIR = BASE_DIR / "WebGLGames"
+
+POSTERS_DIR = WEB_ROOT / "assets" / "images" / "posters"
+
+UPLOADS_DIR = ARCADE_GAMES_DIR / ".uploads"
+
+ACTIVE_UPLOADS = {}
+
+SUPPORTED_POSTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 # ============================================================
@@ -108,6 +125,139 @@ CONTENT_TYPES = {
 
     ".woff2": "font/woff2",
 }
+
+
+def _resolve_manifest_path(value, base_dir, allowed_root, field_name):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"'{field_name}' must be a non-empty relative path")
+
+    relative_path = Path(value)
+
+    if relative_path.is_absolute():
+        raise ValueError(f"'{field_name}' must be a relative path")
+
+    resolved_path = (base_dir / relative_path).resolve()
+
+    try:
+        resolved_path.relative_to(allowed_root.resolve())
+    except ValueError as error:
+        raise ValueError(f"'{field_name}' must stay inside {allowed_root}") from error
+
+    return resolved_path
+
+
+def _read_game_manifest(manifest_path, manifest_root, game_kind):
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"[launcher_server] Could not read {manifest_path}: {error}")
+        return None
+
+    try:
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must contain a JSON object")
+
+        name = manifest.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("'name' must be a non-empty string")
+
+        poster = _resolve_manifest_path(
+            manifest.get("poster"),
+            POSTERS_DIR,
+            POSTERS_DIR,
+            "poster",
+        )
+        if poster.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            raise ValueError("'poster' must point to a supported image file")
+
+        if not poster.is_file():
+            print(f"[launcher_server] Skipping {name}: poster not found: {poster}")
+            return None
+
+        if game_kind == "desktop":
+            game_file = _resolve_manifest_path(
+                manifest.get("exe"),
+                manifest_path.parent,
+                manifest_root,
+                "exe",
+            )
+            if game_file.suffix.lower() != ".exe":
+                raise ValueError("'exe' must point to a .exe file")
+            if not game_file.is_file():
+                print(
+                    f"[launcher_server] Skipping {name}: executable not found: "
+                    f"{game_file}"
+                )
+                return None
+            launch_target = os.path.relpath(game_file, BASE_DIR)
+        else:
+            game_file = _resolve_manifest_path(
+                manifest.get("html"),
+                manifest_path.parent,
+                manifest_root,
+                "html",
+            )
+            if game_file.suffix.lower() != ".html":
+                raise ValueError("'html' must point to an .html file")
+            if not game_file.is_file():
+                print(
+                    f"[launcher_server] Skipping {name}: game page not found: "
+                    f"{game_file}"
+                )
+                return None
+            page_path = game_file.relative_to(WEB_ROOT).as_posix()
+            launch_target = f"http://127.0.0.1:{PORT}/{page_path}"
+
+        poster_path = poster.relative_to(WEB_ROOT).as_posix()
+        return {
+            "name": name.strip(),
+            "type": manifest.get("type", "Game"),
+            "poster": f"/{poster_path}",
+            "exe": launch_target,
+        }
+    except (TypeError, ValueError) as error:
+        print(f"[launcher_server] Invalid game manifest {manifest_path}: {error}")
+        return None
+
+
+def discover_games():
+    games = []
+
+    for root, game_kind in (
+        (ARCADE_GAMES_DIR, "desktop"),
+        (WEBGL_GAMES_DIR, "web"),
+    ):
+        if not root.is_dir():
+            continue
+
+        for manifest_path in sorted(root.rglob("game.json")):
+            if UPLOADS_DIR in manifest_path.parents:
+                continue
+            game = _read_game_manifest(manifest_path, root, game_kind)
+            if game is not None:
+                games.append(game)
+
+    return games
+
+
+def _safe_upload_relative_path(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\\" in value
+        or ":" in value
+        or "\0" in value
+    ):
+        raise ValueError("File path must be a non-empty relative path")
+
+    relative_path = PurePosixPath(value)
+
+    if relative_path.is_absolute() or any(
+        part in {"", ".", ".."} for part in relative_path.parts
+    ):
+        raise ValueError("File path must stay inside the selected game folder")
+
+    return Path(*relative_path.parts)
 
 
 # ============================================================
@@ -659,7 +809,7 @@ def force_window_to_front(hwnd):
         # ----------------------------------------------------
         # Temporarily make the game TOPMOST.
         #
-        # This helps the game get in front of Chrome kiosk
+        # This helps the game get in front of the browser kiosk window
         # mode.
         # ----------------------------------------------------
 
@@ -1016,6 +1166,10 @@ class Handler(BaseHTTPRequestHandler):
             urlparse(self.path).path
         )
 
+        if url_path == "/games":
+            self._json_response(200, discover_games())
+            return
+
 
         # ----------------------------------------------------
         # Root URL -> launcher.html
@@ -1107,6 +1261,271 @@ class Handler(BaseHTTPRequestHandler):
             data
         )
 
+    def _is_same_origin_request(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return False
+
+        try:
+            parsed_origin = urlparse(origin)
+            origin_port = parsed_origin.port
+            origin_host = parsed_origin.hostname
+        except ValueError:
+            return False
+
+        return (
+            parsed_origin.scheme == "http"
+            and origin_host in {"127.0.0.1", "localhost"}
+            and origin_port == self.server.server_port
+        )
+
+    def _read_json_payload(self, maximum_bytes=65536):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._json_response(400, {"ok": False, "error": "Invalid Content-Length"})
+            return None
+
+        if length < 0 or length > maximum_bytes:
+            self._json_response(413, {"ok": False, "error": "Request body is too large"})
+            return None
+
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._json_response(400, {"ok": False, "error": "Invalid JSON request body"})
+            return None
+
+        if not isinstance(payload, dict):
+            self._json_response(400, {"ok": False, "error": "Expected a JSON object"})
+            return None
+
+        return payload
+
+    def _get_upload_stage(self):
+        query = parse_qs(urlparse(self.path).query)
+        upload_id = query.get("id", [""])[0]
+
+        if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+            self._json_response(400, {"ok": False, "error": "Invalid upload ID"})
+            return None
+
+        stage = ACTIVE_UPLOADS.get(upload_id)
+        if stage is None or not stage.is_dir():
+            self._json_response(404, {"ok": False, "error": "Upload session not found"})
+            return None
+
+        return upload_id, stage
+
+    def _begin_game_upload(self):
+        try:
+            UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            upload_id = uuid.uuid4().hex
+            stage = UPLOADS_DIR / upload_id
+            (stage / "files").mkdir(parents=True)
+            ACTIVE_UPLOADS[upload_id] = stage
+        except OSError as error:
+            self._json_response(500, {"ok": False, "error": f"Could not start upload: {error}"})
+            return
+
+        self._json_response(201, {"ok": True, "uploadId": upload_id})
+
+    def _receive_upload_file(self, destination):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._json_response(411, {"ok": False, "error": "Content-Length is required"})
+            return False
+
+        if length < 0:
+            self._json_response(400, {"ok": False, "error": "Invalid file size"})
+            return False
+
+        try:
+            if length > shutil.disk_usage(UPLOADS_DIR).free:
+                self._json_response(507, {"ok": False, "error": "Not enough disk space"})
+                return False
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("xb") as uploaded_file:
+                remaining = length
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise OSError("Upload ended before all file data arrived")
+                    uploaded_file.write(chunk)
+                    remaining -= len(chunk)
+        except FileExistsError:
+            self._json_response(409, {"ok": False, "error": "That file was already uploaded"})
+            return False
+        except OSError as error:
+            destination.unlink(missing_ok=True)
+            self._json_response(500, {"ok": False, "error": f"Could not save uploaded file: {error}"})
+            return False
+
+        return True
+
+    def _upload_game_file(self):
+        upload = self._get_upload_stage()
+        if upload is None:
+            return
+        _, stage = upload
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            relative_path = _safe_upload_relative_path(query.get("path", [""])[0])
+        except ValueError as error:
+            self._json_response(400, {"ok": False, "error": str(error)})
+            return
+
+        destination = stage / "files" / relative_path
+        if self._receive_upload_file(destination):
+            self._json_response(200, {"ok": True})
+
+    def _upload_game_poster(self):
+        upload = self._get_upload_stage()
+        if upload is None:
+            return
+        _, stage = upload
+
+        query = parse_qs(urlparse(self.path).query)
+        filename = query.get("name", [""])[0]
+        extension = Path(filename).suffix.lower()
+        if (
+            not filename
+            or "/" in filename
+            or "\\" in filename
+            or extension not in SUPPORTED_POSTER_EXTENSIONS
+        ):
+            self._json_response(400, {"ok": False, "error": "Choose a supported image file"})
+            return
+
+        if self._receive_upload_file(stage / f"poster{extension}"):
+            self._json_response(200, {"ok": True})
+
+    def _cancel_game_upload(self):
+        upload = self._get_upload_stage()
+        if upload is None:
+            return
+        upload_id, stage = upload
+
+        try:
+            shutil.rmtree(stage)
+        except OSError as error:
+            self._json_response(500, {"ok": False, "error": f"Could not remove upload: {error}"})
+            return
+
+        ACTIVE_UPLOADS.pop(upload_id, None)
+        self._json_response(200, {"ok": True})
+
+    def _finish_game_upload(self):
+        payload = self._read_json_payload()
+        if payload is None:
+            return
+
+        upload_id = payload.get("uploadId")
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+            self._json_response(400, {"ok": False, "error": "Invalid upload ID"})
+            return
+
+        stage = ACTIVE_UPLOADS.get(upload_id)
+        if stage is None or not stage.is_dir():
+            self._json_response(404, {"ok": False, "error": "Upload session not found"})
+            return
+
+        name = payload.get("name")
+        game_type = payload.get("type", "Game")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            self._json_response(400, {"ok": False, "error": "Enter a game name (up to 100 characters)"})
+            return
+        if not isinstance(game_type, str) or len(game_type) > 50:
+            self._json_response(400, {"ok": False, "error": "Game type must be 50 characters or fewer"})
+            return
+
+        game_kind = payload.get("gameKind")
+        if not isinstance(game_kind, str) or game_kind not in {"desktop", "webgl"}:
+            self._json_response(400, {"ok": False, "error": "Choose Windows or WebGL game format"})
+            return
+
+        try:
+            entry_point = _safe_upload_relative_path(payload.get("entryPoint"))
+        except ValueError as error:
+            self._json_response(400, {"ok": False, "error": str(error)})
+            return
+
+        game_file = stage / "files" / entry_point
+        expected_extension = ".exe" if game_kind == "desktop" else ".html"
+        if game_file.suffix.lower() != expected_extension or not game_file.is_file():
+            description = "an executable" if game_kind == "desktop" else "an HTML entry page"
+            self._json_response(400, {"ok": False, "error": f"Select {description} from the uploaded folder"})
+            return
+
+        poster_files = [
+            path
+            for path in stage.glob("poster.*")
+            if path.suffix.lower() in SUPPORTED_POSTER_EXTENSIONS and path.is_file()
+        ]
+        if len(poster_files) != 1:
+            self._json_response(400, {"ok": False, "error": "Select a poster image"})
+            return
+        uploaded_poster = poster_files[0]
+
+        slug = re.sub(r"[^a-z0-9]+", "-", name.strip().casefold()).strip("-")[:64]
+        if not slug:
+            slug = f"game-{upload_id[:8]}"
+
+        games_root = ARCADE_GAMES_DIR if game_kind == "desktop" else WEBGL_GAMES_DIR
+        game_dir = games_root / slug
+        poster_path = POSTERS_DIR / f"{slug}{uploaded_poster.suffix.lower()}"
+        if game_dir.exists() or poster_path.exists():
+            self._json_response(409, {"ok": False, "error": "A game with that name is already installed"})
+            return
+
+        game_dir_created = False
+        poster_created = False
+        try:
+            games_root.mkdir(parents=True, exist_ok=True)
+            POSTERS_DIR.mkdir(parents=True, exist_ok=True)
+            game_dir.mkdir()
+            game_dir_created = True
+            shutil.move(str(stage / "files"), str(game_dir / "files"))
+            with uploaded_poster.open("rb") as source, poster_path.open("xb") as target:
+                poster_created = True
+                shutil.copyfileobj(source, target)
+
+            manifest = {
+                "name": name.strip(),
+                "type": game_type.strip() or "Game",
+                "poster": poster_path.name,
+            }
+            manifest["exe" if game_kind == "desktop" else "html"] = (
+                Path("files") / entry_point
+            ).as_posix()
+            (game_dir / "game.json").write_text(
+                json.dumps(manifest, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as error:
+            if game_dir_created and game_dir.exists():
+                try:
+                    shutil.rmtree(game_dir)
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not clean up {game_dir}: {cleanup_error}")
+            if poster_created and poster_path.exists():
+                try:
+                    poster_path.unlink()
+                except OSError as cleanup_error:
+                    print(f"[launcher_server] Could not clean up {poster_path}: {cleanup_error}")
+            self._json_response(500, {"ok": False, "error": f"Could not install game files: {error}"})
+            return
+
+        ACTIVE_UPLOADS.pop(upload_id, None)
+        try:
+            shutil.rmtree(stage)
+        except OSError as error:
+            print(f"[launcher_server] Could not remove completed upload {stage}: {error}")
+
+        self._json_response(201, {"ok": True, "game": manifest})
 
     # ========================================================
     # POST /launch
@@ -1114,7 +1533,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
 
-       
+        url_path = urlparse(self.path).path
+
+        if url_path.startswith("/games") and not self._is_same_origin_request():
+            self._json_response(403, {"ok": False, "error": "Request origin is not allowed"})
+            return
+
+        if url_path == "/games/upload":
+            self._begin_game_upload()
+            return
+        if url_path == "/games/upload-file":
+            self._upload_game_file()
+            return
+        if url_path == "/games/upload-poster":
+            self._upload_game_poster()
+            return
+        if url_path == "/games/cancel-upload":
+            self._cancel_game_upload()
+            return
+        if url_path == "/games":
+            self._finish_game_upload()
+            return
+        if url_path != "/launch":
+            self.send_error(404, "Unknown POST endpoint")
+            return
 
 
         # ----------------------------------------------------
@@ -1341,77 +1783,43 @@ class Handler(BaseHTTPRequestHandler):
             # ----------------------------------------------------
     
             try:
-                url_path = (
-                    urlparse(self.path).path
-                )
-    
                 print()
-    
-                
                 print(
                     "[launcher_server] "
-                    f"Launching: {webgl}"
+                    f"Opening WebGL game in kiosk mode: {webgl}"
                 )
-    
-                
-                process = subprocess.Popen(
-                    f"start {str(webgl)}",
-                    shell=True,
-                )
-    
+                process = open_webgl_game(webgl)
+            except (OSError, RuntimeError) as error:
                 print(
                     "[launcher_server] "
-                    f"Game PID: {process.pid}"
+                    f"Launch failed: {error}"
                 )
-               
-    
-            except Exception as e:
-    
-                print(
-                    "[launcher_server] "
-                    f"Launch failed: {e}"
-                )
-    
-    
                 self._json_response(
                     500,
                     {
                         "ok": False,
-                        "error": str(e)
+                        "error": str(error)
                     }
                 )
-    
                 return
-    
-    
-            # ----------------------------------------------------
-            # Wait for the game window and bring it forward.
-            #
-            # This runs separately so the HTTP request can
-            # immediately return to the browser.
-            # ----------------------------------------------------
-    
-            threading.Thread(
-                target=wait_for_game_window,
-                args=(
-                    process,
-                    webgl
-                ),
-                daemon=True
-            ).start()
-    
-    
+
+            if process:
+                print(
+                    "[launcher_server] "
+                    f"WebGL browser PID: {process.pid}"
+                )
+
             # ----------------------------------------------------
             # Tell browser launch succeeded.
             # ----------------------------------------------------
-    
+
             self._json_response(
                 200,
                 {
                     "ok": True,
-                    "pid": process.pid
+                    "pid": process.pid if process else None
                 }
-            )        
+            )
 
 
     # ========================================================
@@ -1472,112 +1880,82 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ============================================================
-# OPEN CHROME IN KIOSK MODE
+# OPEN BROWSER IN KIOSK MODE
 # ============================================================
 
-def open_chrome_kiosk(url):
-    """
-    Opens Google Chrome in kiosk mode.
-
-    Kiosk mode removes:
-
-        - Tabs
-        - Address bar
-        - Browser toolbar
-        - Normal browser UI
-
-    This makes the browser behave like a dedicated
-    arcade launcher.
-    """
-
-
-    # --------------------------------------------------------
-    # Common Chrome installation locations.
-    # --------------------------------------------------------
-
+def _find_kiosk_browser():
     chrome_paths = [
-
-        Path(
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-        ),
-
-        Path(
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
-        ),
-
-        Path(
-            Path.home()
-            / r"AppData\Local\Google\Chrome\Application\chrome.exe"
-        ),
-
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        Path(Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe"),
+    ]
+    edge_paths = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        Path(Path.home() / r"AppData\Local\Microsoft\Edge\Application\msedge.exe"),
     ]
 
-
-    chrome = None
-
-
-    # --------------------------------------------------------
-    # Find Chrome.
-    # --------------------------------------------------------
-
-    for path in chrome_paths:
-
-        if path.exists():
-
-            chrome = path
-
-            break
-
-
-    # --------------------------------------------------------
-    # Chrome found.
-    # --------------------------------------------------------
-
+    chrome = next((path for path in chrome_paths if path.exists()), None)
     if chrome:
+        return chrome, "chrome"
 
-        print(
-            "[launcher_server] "
-            "Opening Chrome in kiosk mode..."
-        )
+    edge = next((path for path in edge_paths if path.exists()), None)
+    if edge:
+        return edge, "edge"
 
-
-        subprocess.Popen([
-
-            str(chrome),
-
-            "--kiosk",
-
-            "--no-first-run",
-
-            url
-
-        ])
+    return None
 
 
+def _kiosk_browser_command(browser, url):
+    executable, browser_kind = browser
+    command = [str(executable), "--kiosk", "--no-first-run", "--new-window"]
+
+    if browser_kind == "edge":
+        command.append("--edge-kiosk-type=fullscreen")
+
+    command.append(url)
+    return command
+
+
+def open_webgl_game(url):
+    browser = _find_kiosk_browser()
+    if browser:
+        return subprocess.Popen(_kiosk_browser_command(browser, url))
+
+    print(
+        "[launcher_server] Chrome and Edge were not found; "
+        "opening WebGL game in the default browser (fullscreen is not guaranteed)."
+    )
+    if not webbrowser.open(url):
+        raise RuntimeError("Could not open the WebGL game in the default browser")
+
+    return None
+
+
+def open_kiosk_browser(url):
+    """
+    Opens Chrome in kiosk mode, with Microsoft Edge as a fullscreen kiosk
+    fallback when Chrome is not installed.
+    """
+    browser = _find_kiosk_browser()
+    if browser:
+        executable, browser_kind = browser
+        if browser_kind == "edge":
+            print(
+                "[launcher_server] Chrome was not found; opening Microsoft "
+                "Edge in fullscreen kiosk mode."
+            )
+        else:
+            print("[launcher_server] Opening Chrome in kiosk mode...")
+
+        subprocess.Popen(_kiosk_browser_command(browser, url))
         return True
 
-
-    # --------------------------------------------------------
-    # Chrome not found.
-    # --------------------------------------------------------
-
     print(
-        "[launcher_server] "
-        "Could not find Google Chrome."
+        "[launcher_server] Chrome and Edge were not found; "
+        "opening launcher using the default browser instead."
     )
-
-
-    print(
-        "[launcher_server] "
-        "Opening launcher using the default browser instead."
-    )
-
-
-    webbrowser.open(
-        url
-    )
-
-
+    webbrowser.open(url)
     return False
 
 
@@ -1658,7 +2036,7 @@ def main():
     print()
 
     print(
-        "Chrome will open in kiosk mode."
+        "Chrome will open in kiosk mode; Edge is the fullscreen kiosk fallback."
     )
 
     print(
@@ -1675,10 +2053,10 @@ def main():
 
 
     # --------------------------------------------------------
-    # Open Chrome.
+    # Open the launcher in a kiosk browser.
     # --------------------------------------------------------
 
-    open_chrome_kiosk(
+    open_kiosk_browser(
         url
     )
 

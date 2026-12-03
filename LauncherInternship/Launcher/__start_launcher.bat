@@ -11,10 +11,10 @@ rem Clean up any previous launcher instance before starting fresh.
 rem
 rem This makes it safe to (re)run this file at any time - after a
 rem crash, after the arcade PC didn't shut down cleanly, or just to
-rem force the Chrome kiosk window back open - without hitting
+rem force the kiosk window back open - without hitting
 rem "file in use" errors or ending up with two kiosk windows.
 rem Matched by command line, so this won't touch unrelated Python
-rem or Chrome processes. Runs before we ever touch launcher_log.txt,
+rem or browser processes. Runs before we ever touch launcher_log.txt,
 rem since a leftover process holding it open is exactly what we're
 rem clearing here.
 rem ------------------------------------------------------------------
@@ -23,6 +23,8 @@ powershell -NoProfile -Command ^
     "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%%'\" | Where-Object { $_.CommandLine -like '*__launcher.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
 powershell -NoProfile -Command ^
     "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { $_.CommandLine -like '*--kiosk*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+powershell -NoProfile -Command ^
+    "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*--kiosk*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
 
 rem Give Windows a moment to fully release the log file handle.
 
@@ -44,8 +46,9 @@ echo [%date% %time%] Starting __launcher.py... >> launcher_log.txt
 
 rem pythonw runs without popping its own console window. If "pythonw" isn't
 rem recognized, change this to "python" (you'll get a small console box too,
-rem but it'll still work). __launcher.py serves launcher.html, opens
-rem Chrome in kiosk mode, and handles /launch requests to start games.
+rem but it'll still work). __launcher.py serves launcher.html, opens Chrome
+rem in kiosk mode (or Edge in fullscreen kiosk mode if Chrome isn't installed),
+rem and handles /launch requests to start games.
 rem
 rem -u forces unbuffered stdout/stderr. Without it, Python block-buffers
 rem output once it's redirected to a file, so none of the print()
@@ -57,6 +60,6 @@ pythonw -u "%SCRIPT_DIR%__launcher.py" >> launcher_log.txt 2>&1
 
 echo [%date% %time%] __launcher.py stopped (exit code %errorlevel%). Restarting in 3 seconds... >> launcher_log.txt
 echo [%date% %time%] Note: this only fires if the SERVER process exits (crash, killed, etc). >> launcher_log.txt
-echo [%date% %time%] Closing just the Chrome kiosk window does NOT stop the server or trigger a restart. >> launcher_log.txt
+echo [%date% %time%] Closing just the kiosk window does NOT stop the server or trigger a restart. >> launcher_log.txt
 timeout /t 3 /nobreak >nul
 goto loop
